@@ -140,40 +140,53 @@ local function AddUnique(values, seen, value)
 	end
 end
 
-local function AiTypeFromText(value)
-	local hasRaptors = ContainsFolded(value, "raptors") or ContainsFolded(value, "raptor")
-	local hasScavengers = ContainsFolded(value, "scavengers") or ContainsFolded(value, "scavenger")
-	if hasRaptors and not hasScavengers then
-		return "Raptors"
-	end
-	if hasScavengers and not hasRaptors then
-		return "Scavengers"
-	end
-	if hasRaptors and hasScavengers then
-		return nil
-	end
-	if ContainsFolded(value, "barbarian") or ContainsFolded(value, "barb") then
-		return "Barbarian"
-	end
+-- Which opponent a team's AI name describes, by the exact engine short name
+-- and never a substring. The service decides what a game is from the names
+-- this sends (`rust-api/src/data/opponent.rs` holds the same table, and a test
+-- there reads this file to keep the copies in step); the widget only needs the
+-- mode to ask under. A name absent from both tables is unknown, not BARbarian:
+-- the old fallback guessed BARbarian for any AI it could not place, which put
+-- a confident number on games nobody had played.
+local SCENARIO_FAMILIES = {
+	RaptorsAI = "Raptors",
+	ScavengersAI = "Scavengers",
+}
+local SKIRMISH_FAMILIES = {
+	BARb = true,
+	SMRTBARb = true,
+	Barb3 = true,
+	Barb4 = true,
+	RR03Barb4 = true,
+	TwTBarb3 = true,
+	BARb3 = true,
+	BARbAggressor = true,
+	SimpleAI = true,
+	SimpleDefenderAI = true,
+	SimpleConstructorAI = true,
+	ReaperAI = true,
+	FelAI = true,
+	Nightmare = true,
+	STAI = true,
+	KAJxAI = true,
+	DevilBot = true,
+	BattleBlitzAI2 = true,
+}
+
+local function NonEmptyString(value)
+	if type(value) == "string" and value ~= "" then return value end
 	return nil
 end
 
-local function AiTypeFromSeenTeams(seen)
-	local hasRaptors = seen.Raptors == true
-	local hasScavengers = seen.Scavengers == true
-	if hasRaptors and not hasScavengers then
-		return "Raptors", "team_ai_identity"
-	end
-	if hasScavengers and not hasRaptors then
-		return "Scavengers", "team_ai_identity"
-	end
-	if hasRaptors or hasScavengers then
-		return nil, "ambiguous_team_ai_identity"
-	end
-	if seen.Barbarian then
-		return "Barbarian", "team_ai_identity"
-	end
-	return nil, nil
+-- A Lua AI answers GetTeamLuaAI with its exact name; a native one answers
+-- GetAIInfo with its short name in fourth place. The game-rules name is the
+-- last resort, for teams the engine would not describe.
+local function AiShortName(springApi, teamID)
+	local luaAi = NonEmptyString(SafeCall(springApi, "GetTeamLuaAI", teamID))
+	if luaAi then return luaAi end
+	local _, _, _, shortName = SafeCall(springApi, "GetAIInfo", teamID)
+	shortName = NonEmptyString(shortName)
+	if shortName then return shortName end
+	return NonEmptyString(SafeCall(springApi, "GetGameRulesParam", "ainame_" .. tostring(teamID)))
 end
 
 local function DetectAiTypeWithSource(springApi)
@@ -184,65 +197,52 @@ local function DetectAiTypeWithSource(springApi)
 		gametypeAiType = AiTypeFromFlags(SafeCall(gametype, "IsRaptors"), SafeCall(gametype, "IsScavengers"))
 	end
 
-	local teamList = SafeCall(springApi, "GetTeamList") or {}
-	local genericAiTeamCount = 0
-	local seen = {}
-	local seenCounts = {}
-	local seenTeamIds = {}
-	local genericAiTeamIds = {}
-	for _, teamID in ipairs(teamList) do
-		local aiId, possibleAiName, _hostingPlayerID, aiName, version = SafeCall(springApi, "GetAIInfo", teamID)
+	local names = {}
+	local scenarioSeen = {}
+	local skirmishTeamIds = {}
+	local strangers = 0
+	local unnamedAiTeams = 0
+	for _, teamID in ipairs(SafeCall(springApi, "GetTeamList") or {}) do
+		local name = AiShortName(springApi, teamID)
 		local _, _, _, isAiTeam = SafeCall(springApi, "GetTeamInfo", teamID, false)
-		local teamLuaAi = SafeCall(springApi, "GetTeamLuaAI", teamID)
-		local gameRulesAiName = SafeCall(springApi, "GetGameRulesParam", "ainame_" .. tostring(teamID))
-		local haystack = table.concat({
-			tostring(aiId or ""),
-			tostring(possibleAiName or ""),
-			tostring(aiName or ""),
-			tostring(version or ""),
-			tostring(teamLuaAi or ""),
-			tostring(gameRulesAiName or ""),
-		}, " ")
-
-		local aiType = AiTypeFromText(haystack)
-		if aiType then
-			seen[aiType] = true
-			seenCounts[aiType] = (seenCounts[aiType] or 0) + 1
-			seenTeamIds[aiType] = seenTeamIds[aiType] or {}
-			seenTeamIds[aiType][#seenTeamIds[aiType] + 1] = teamID
-		end
-		if aiId or possibleAiName or aiName or teamLuaAi or isAiTeam == true then
-			genericAiTeamCount = genericAiTeamCount + 1
-			genericAiTeamIds[#genericAiTeamIds + 1] = teamID
+		if name then
+			names[#names + 1] = name
+			if SCENARIO_FAMILIES[name] then
+				scenarioSeen[SCENARIO_FAMILIES[name]] = true
+			elseif SKIRMISH_FAMILIES[name] then
+				skirmishTeamIds[#skirmishTeamIds + 1] = teamID
+			else
+				strangers = strangers + 1
+			end
+		elseif isAiTeam == true then
+			unnamedAiTeams = unnamedAiTeams + 1
 		end
 	end
 
-	local function EnemyAiCount(aiType)
-		local namedCount = seenCounts[aiType] or 0
-		if namedCount > 0 then
-			return namedCount
-		end
-		if aiType == "Barbarian" and genericAiTeamCount > 0 then
-			return genericAiTeamCount
-		end
-		return nil
-	end
-
+	local aiType, source
 	if gametypeAiType then
-		return gametypeAiType, "spring_utilities_gametype", EnemyAiCount(gametypeAiType), seenTeamIds[gametypeAiType] or {}
+		aiType, source = gametypeAiType, "spring_utilities_gametype"
+	elseif scenarioSeen.Raptors and scenarioSeen.Scavengers then
+		return nil, "ambiguous_team_ai_identity"
+	elseif scenarioSeen.Raptors then
+		aiType, source = "Raptors", "team_ai_identity"
+	elseif scenarioSeen.Scavengers then
+		aiType, source = "Scavengers", "team_ai_identity"
+	elseif #skirmishTeamIds > 0 then
+		aiType, source = "Barbarian", "team_ai_identity"
+	elseif strangers > 0 or unnamedAiTeams > 0 then
+		return nil, "unknown_ai_family"
+	else
+		return nil, "missing_ai_type"
 	end
 
-	local aiType, source = AiTypeFromSeenTeams(seen)
-	if aiType then
-		return aiType, source, EnemyAiCount(aiType), seenTeamIds[aiType] or {}
+	-- Raptor and Scavenger slots are one controller however many there are;
+	-- each skirmish slot is its own opponent, so only those are counted.
+	local enemyAiCount = nil
+	if aiType == "Barbarian" and #skirmishTeamIds > 0 then
+		enemyAiCount = #skirmishTeamIds
 	end
-	if source then
-		return nil, source
-	end
-	if genericAiTeamCount > 0 then
-		return "Barbarian", "generic_ai_team", genericAiTeamCount, genericAiTeamIds
-	end
-	return nil, "missing_ai_type"
+	return aiType, source, enemyAiCount, skirmishTeamIds, names
 end
 
 function Request.DetectAiType(springApi)
@@ -539,7 +539,7 @@ function Request.Wire(request)
 end
 
 function Request.Build(springApi, gameApi, resolvedGameId, modOptionDefs)
-	local aiType, aiTypeSource, enemyAiCount, enemyAiTeamIds = DetectAiTypeWithSource(springApi)
+	local aiType, aiTypeSource, enemyAiCount, enemyAiTeamIds, enemyAiNames = DetectAiTypeWithSource(springApi)
 	if not aiType then
 		return nil, aiTypeSource or "missing_ai_type"
 	end
@@ -567,6 +567,11 @@ function Request.Build(springApi, gameApi, resolvedGameId, modOptionDefs)
 		if #enemyMultipliers > 0 then
 			encounterContext.enemy_ai_income_multipliers = enemyMultipliers
 		end
+	end
+	-- Exact names, whatever the mode: the service classifies the opponent
+	-- from these and says in its answer what it made of them.
+	if enemyAiNames and #enemyAiNames > 0 then
+		encounterContext.enemy_ai_names = enemyAiNames
 	end
 
 	local gameSettings, collectionLayers = CollectModOptions(springApi, modOptionDefs)

@@ -396,6 +396,28 @@ local function testUncataloguedOptionsAreExplainedNotSilent()
 	T.falsy(silentView.isBestEffort, "responses without degradation must not be marked")
 	T.equals(silentView.bestEffortText, "")
 	T.equals(Diagnostics.Evidence(silent, options).unknown_settings, nil)
+
+	-- A game the server declined to score at all: the explanation names the
+	-- opponent, because every figure above it is a blank.
+	local declined = {}
+	for key, value in pairs(response) do declined[key] = value end
+	declined.ai_family = "SMRTBARb"
+	declined.difficulty_estimate = nil
+	declined.degradation = {
+		reason = "unsupported_ai_family",
+		effects = {"difficulty_estimate_suppressed", "exact_match_suppressed"},
+	}
+	local declinedView = ViewModel.Build(declined, nil, request, nil, options)
+	T.truthy(declinedView.isBestEffort, "a declined response must explain itself")
+	T.contains(declinedView.bestEffortText, "no model for SMRTBARb")
+	T.contains(declinedView.matchHelpText, "no model for SMRTBARb")
+	-- A server that knows the family measured this exact setting.
+	declined.match_status = "exact"
+	T.contains(ViewModel.Build(declined, nil, request, nil, options).bestEffortText, "measured from recorded SMRTBARb games")
+	declined.match_status = response.match_status
+	declined.ai_family = nil
+	declined.degradation = {reason = "unknown_ai_family", unknown_ai_names = {"Circuit"}}
+	T.contains(ViewModel.Build(declined, nil, request, nil, options).bestEffortText, "(Circuit)")
 end
 
 local function testUnreadableModoptionsAreExplainedNotSilent()

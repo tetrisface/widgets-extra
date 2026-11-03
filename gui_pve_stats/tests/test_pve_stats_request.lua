@@ -142,7 +142,7 @@ end
 local function testAiDetectionFailsClosedWhenNamedTeamsConflict()
 	local spring = {
 		GetTeamList = function() return {1, 2} end,
-		GetAIInfo = function(teamID) return teamID, teamID == 1 and "Raptors" or "Scavengers" end,
+		GetTeamLuaAI = function(teamID) return teamID == 1 and "RaptorsAI" or "ScavengersAI" end,
 		GetTeamInfo = function() return nil, nil, nil, true end,
 	}
 	local request, err = Request.Build(spring, {mapName = "Map"})
@@ -150,18 +150,78 @@ local function testAiDetectionFailsClosedWhenNamedTeamsConflict()
 	T.equals(err, "ambiguous_team_ai_identity")
 end
 
-local function testGenericAiFallsBackToBarbarian()
-	local spring = {
-		GetTeamList = function() return {4} end,
-		GetAIInfo = function() return 9, "Generic AI" end,
+-- A native AI answers GetAIInfo with its short name in fourth place; a team
+-- the engine will not name is an AI team with nothing to send.
+local function SkirmishSpring(shortNames)
+	local teamIDs = {}
+	for index = 1, #shortNames do teamIDs[index] = index + 3 end
+	return {
+		GetTeamList = function() return teamIDs end,
+		GetAIInfo = function(teamID)
+			local shortName = shortNames[teamID - 3]
+			if shortName == false then return 9, "Unnamed AI" end
+			return 9, shortName .. "(1)", 0, shortName, "stable"
+		end,
 		GetTeamInfo = function() return nil, nil, nil, true, nil, nil, 1.5 end,
 		GetPlayerList = function() return {} end,
 		GetModOptions = function() return {} end,
 	}
-	local request = assert(Request.Build(spring, {mapName = "Delta Siege"}))
+end
+
+local function testAnAiTheWidgetCannotNameIsNotABarbarian()
+	local request, err = Request.Build(SkirmishSpring({false}), {mapName = "Delta Siege"})
+	T.equals(request, nil)
+	T.equals(err, "unknown_ai_family")
+end
+
+local function testExactSkirmishNamesTravelWithTheRequest()
+	local request = assert(Request.Build(SkirmishSpring({"BARb", "BARb"}), {mapName = "Delta Siege"}))
 	T.equals(request.ai_type, "Barbarian")
-	T.equals(request.encounter_context.enemy_ai_count, 1)
-	T.equals(request.encounter_context.enemy_ai_income_multipliers[1], 1.5)
+	T.equals(request.encounter_context.enemy_ai_count, 2)
+	T.equals(request.encounter_context.enemy_ai_income_multipliers[2], 1.5)
+	T.equals(#request.encounter_context.enemy_ai_names, 2)
+	T.equals(request.encounter_context.enemy_ai_names[1], "BARb")
+
+	-- A host-built Barbarian and a practice bot are asked about under their
+	-- own names; whether the service can score them is the service's to say.
+	for _, family in ipairs({"SMRTBARb", "SimpleAI"}) do
+		local own = assert(Request.Build(SkirmishSpring({family}), {mapName = "Delta Siege"}))
+		T.equals(own.ai_type, "Barbarian")
+		T.equals(own.encounter_context.enemy_ai_names[1], family)
+	end
+end
+
+local function testMixedAndStrangeRoomsAreSentAsTheyAreForTheServiceToJudge()
+	local mixed = assert(Request.Build(SkirmishSpring({"BARb", "SMRTBARb"}), {mapName = "Delta Siege"}))
+	T.equals(mixed.ai_type, "Barbarian")
+	T.equals(mixed.encounter_context.enemy_ai_names[2], "SMRTBARb")
+
+	local stranger = assert(Request.Build(SkirmishSpring({"BARb", "Circuit"}), {mapName = "Delta Siege"}))
+	T.equals(stranger.encounter_context.enemy_ai_count, 1)
+	T.equals(stranger.encounter_context.enemy_ai_names[2], "Circuit")
+
+	local request, err = Request.Build(SkirmishSpring({"Circuit"}), {mapName = "Delta Siege"})
+	T.equals(request, nil)
+	T.equals(err, "unknown_ai_family")
+end
+
+local function testAScenarioGameReportsEveryAiBesideItsController()
+	local spring = {
+		Utilities = {Gametype = {
+			IsRaptors = function() return true end,
+			IsScavengers = function() return false end,
+		}},
+		GetTeamList = function() return {4, 5} end,
+		GetTeamLuaAI = function(teamID) return teamID == 4 and "RaptorsAI" or "SimpleAI" end,
+		GetTeamInfo = function() return nil, nil, nil, true, nil, nil, 2 end,
+		GetPlayerList = function() return {} end,
+		GetModOptions = function() return {} end,
+	}
+	local request = assert(Request.Build(spring, {mapName = "Raptor Map"}))
+	T.equals(request.ai_type, "Raptors")
+	T.equals(request.encounter_context.enemy_ai_count, nil)
+	T.equals(request.encounter_context.enemy_ai_names[1], "RaptorsAI")
+	T.equals(request.encounter_context.enemy_ai_names[2], "SimpleAI")
 end
 
 local function testScavengerModeUsesTheSingleControllerEncounter()
@@ -171,7 +231,7 @@ local function testScavengerModeUsesTheSingleControllerEncounter()
 			IsScavengers = function() return true end,
 		}},
 		GetTeamList = function() return {4, 5} end,
-		GetAIInfo = function(teamID) return teamID, "Scavengers" end,
+		GetTeamLuaAI = function() return "ScavengersAI" end,
 		GetTeamInfo = function() return nil, nil, nil, true, nil, nil, 2 end,
 		GetPlayerList = function() return {} end,
 		GetModOptions = function() return {} end,
@@ -260,7 +320,10 @@ testCollectionReportsWhenNothingIsReadable()
 testCollectionDropsNonPrimitiveValues()
 testGameIdFailsClosedAndReplaysOmitIt()
 testAiDetectionFailsClosedWhenNamedTeamsConflict()
-testGenericAiFallsBackToBarbarian()
+testAnAiTheWidgetCannotNameIsNotABarbarian()
+testExactSkirmishNamesTravelWithTheRequest()
+testMixedAndStrangeRoomsAreSentAsTheyAreForTheServiceToJudge()
+testAScenarioGameReportsEveryAiBesideItsController()
 testScavengerModeUsesTheSingleControllerEncounter()
 testWireRequestIsAPositiveAllowlist()
 testWireValidationRejectsInvalidInputs()

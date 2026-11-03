@@ -5,7 +5,7 @@ local ViewModelFactory = {}
 -- obtained" -- so it must never be raised above this until a build carrying this
 -- number has actually been published, or every player is told to fetch a version
 -- that does not exist.
-local CLIENT_VERSION = 14
+local CLIENT_VERSION = 15
 
 local function Merge(target, source)
 	for key, value in pairs(source or {}) do
@@ -149,6 +149,44 @@ function ViewModelFactory.New(Display, PlayerStats, Histogram, Diagnostics)
 		return ""
 	end
 
+	-- The three answers that mean the service scored nothing at all: the
+	-- opponent is not one it has a model for. Every figure above reads as a
+	-- blank then, so the explanation is the whole panel.
+	local DECLINED_REASONS = {
+		unsupported_ai_family = true,
+		mixed_ai_families = true,
+		unknown_ai_family = true,
+	}
+
+	local function DeclinedText(reason, response, aiType)
+		if reason == "unsupported_ai_family" then
+			local family = tostring(response.ai_family or "this opponent")
+			-- An exact match means the server knows this family's settings and
+			-- measured this one; only the model-derived figures are absent.
+			if Diagnostics.IsExact(response) then
+				return "No Win Chance or Challenge: this server has no model for "
+					.. family
+					.. " yet. The exact-setting figures are measured from recorded "
+					.. family
+					.. " games; the player rows are each person's own records."
+			end
+			return "No Win Chance or Challenge: this server has no model for "
+				.. family
+				.. " yet. The player rows are lifetime records from "
+				.. aiType
+				.. " games."
+		elseif reason == "mixed_ai_families" then
+			return "No Win Chance or Challenge: this game mixes AI families, which this server does not score."
+		end
+		local names = type(response.degradation) == "table" and response.degradation.unknown_ai_names or nil
+		local shown = {}
+		if type(names) == "table" then
+			for index = 1, math.min(#names, 8) do shown[index] = tostring(names[index]) end
+		end
+		local listed = #shown > 0 and (" (" .. table.concat(shown, ", ") .. ")") or ""
+		return "No Win Chance or Challenge: this game has an AI this server does not recognise" .. listed .. "."
+	end
+
 	function ViewModel.Build(response, errorCode, request, colorLookup, options)
 		options = options or {}
 		local view = ViewModel.Empty()
@@ -215,7 +253,11 @@ function ViewModelFactory.New(Display, PlayerStats, Histogram, Diagnostics)
 		-- the fields go quiet with no visible reason. Older servers omit
 		-- `degradation`, so absence must stay silent rather than assume.
 		local degradation = response.degradation
-		if type(degradation) == "table" and tostring(degradation.reason or "") == "unknown_modoptions" then
+		if type(degradation) == "table" and DECLINED_REASONS[tostring(degradation.reason or "")] then
+			view.isBestEffort = true
+			view.bestEffortText = DeclinedText(tostring(degradation.reason), response, aiType)
+			view.matchHelpText = (view.matchHelpText and (view.matchHelpText .. " ") or "") .. view.bestEffortText
+		elseif type(degradation) == "table" and tostring(degradation.reason or "") == "unknown_modoptions" then
 			local unknownCount = tonumber(degradation.unknown_setting_count) or 0
 			local optionWord = unknownCount == 1 and "option" or "options"
 			view.isBestEffort = true
