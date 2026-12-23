@@ -17,6 +17,7 @@ function widget:GetInfo()
 		license = 'GNU GPL, v2 or later',
 		layer = -9,
 		enabled = true,
+		replaces = 'Raptor Stats Panel',
 		url = 'https://raw.githubusercontent.com/tetrisface/widgets-extra/main/gui_raptor_panel_aggro/gui_raptor_panel_aggro.lua',
 		version = 2
 	}
@@ -84,8 +85,11 @@ local colors = {
 
 local panelFontSize = 14
 local waveFontSize = 36
-local panelScale = 1
 local screenScale = 1
+local customScale = 1 -- the player's zoom, saved between games
+local minCustomScale = 0.4
+local maxCustomScale = 3
+local panelScale = screenScale * customScale
 local w = 300
 local h = 210
 local panelMarginX = 30
@@ -304,6 +308,17 @@ local function GetInterpolatedQueenAnger()
 end
 -- ============================================================================
 
+-- Rows above the eco attractions
+local function HeaderRows(stage)
+	if not isRaptors then
+		return 0
+	end
+	if stage == stageGrace then
+		return 1
+	end
+	return stage == stageBoss and nBosses > 1 and 3 or 2
+end
+
 local function SortValueDesc(a, b)
 	return a.value > b.value
 end
@@ -319,7 +334,7 @@ end
 
 local function UpdatePlayerEcoAttractionRender()
 	local maxRows =
-		isRaptors and ((RaptorStage() == stageGrace and 4 or 3) + (Spring.GetMyTeamID() == raptorsTeamID and 1 or 0)) or 6
+		isRaptors and (5 - HeaderRows(RaptorStage()) + (Spring.GetMyTeamID() == raptorsTeamID and 1 or 0)) or 6
 	local playerEcoAttractions, sum = PlayerEcoAttractionsAggregation()
 
 	if sum == 0 then
@@ -395,9 +410,7 @@ local function CutStringAtPixelWidth(text, width)
 end
 
 local function DrawPlayerAttractions(stage)
-	local isMultiBosses = nBosses > 1 and gameInfo.raptorQueensKilled
-	-- stageMain is with the two angers % and the timer (2 rows)
-	local row = isRaptors and ((stage == stageMain or (stage == stageBoss and isMultiBosses)) and 3 or 2) or 1
+	local row = HeaderRows(stage) + 1
 	font:Print((isRaptors and 'Player' or 'Raptor') .. ' Eco Attractions:', panelMarginX, PanelRow(row), panelFontSize)
 	for i = 1, #playerEcoAttractionsRender do
 		local playerEcoAttraction = playerEcoAttractionsRender[i]
@@ -426,6 +439,31 @@ local function printPanel(text, x, y, size)
 		size = panelFontSize
 	end
 	font:Print(text, x, y, size)
+end
+
+local function printPercentage(label, percentage, row)
+	printPanel(label, panelMarginX, PanelRow(row))
+	printPanel(
+		percentage .. '%',
+		panelMarginX + 210 - font:GetTextWidth(tostring(percentage)) * panelFontSize,
+		PanelRow(row)
+	)
+end
+
+-- Damage builds the stagger up to 100%, then the queens are stunned until it has drained to 0%
+local function DrawStagger(row)
+	local remaining = Spring.GetGameRulesParam('raptorQueenStaggerPercentage')
+	if not remaining then
+		return
+	end
+	if Spring.GetGameRulesParam('raptorQueenStaggerActive') then
+		font:SetTextColor(1, 1, 0, 1)
+		printPercentage(I18N('ui.raptors.queenStaggerActive', {count = nBosses}), 100 - remaining, row)
+		font:SetTextColor(1, 1, 1, 1)
+		return
+	end
+	local label = I18N('ui.raptors.queenStaggerPercentage', {count = nBosses, value = ''}):gsub('%%', '')
+	printPercentage(label, 100 - remaining, row)
 end
 
 local function printBossInfo(text, x, y, size, option)
@@ -536,19 +574,15 @@ local function CreatePanelDisplayList()
 		end
 	elseif stage == stageBoss then
 		if isRaptors then
-			printPanel(I18N('ui.raptors.queenHealth', {count = nBosses, health = ''}):gsub('%%', ''), panelMarginX, PanelRow(1))
-			local healthText = tostring(gameInfo.raptorQueenHealth)
-			printPanel(
-				gameInfo.raptorQueenHealth .. '%',
-				panelMarginX + 210 - font:GetTextWidth(healthText) * panelFontSize,
-				PanelRow(1)
-			)
+			local healthLabel = I18N('ui.raptors.queenHealth', {count = nBosses, health = ''}):gsub('%%', '')
+			printPercentage(healthLabel, gameInfo.raptorQueenHealth, 1)
+			DrawStagger(2)
 
 			if nBosses > 1 and gameInfo.raptorQueensKilled then
 				printPanel(
 					I18N('ui.raptors.queensKilled', {nKilled = gameInfo.raptorQueensKilled, nTotal = nBosses}),
 					panelMarginX,
-					PanelRow(2)
+					PanelRow(3)
 				)
 			end
 		end
@@ -670,9 +704,9 @@ local function getResistancesMessage()
 	local messages = {}
 	messages[1] = I18N('ui.raptors.resistanceUnits', {count = nBosses})
 	for i = 1, #resistancesTable do
-		local attackerName = UnitDefs[resistancesTable[i]].name
-		messages[i + 1] = I18N('units.names.' .. attackerName)
-		currentlyResistantToNames[#currentlyResistantToNames + 1] = I18N('units.names.' .. attackerName)
+		local attackerName = UnitDefs[resistancesTable[i]].translatedHumanName
+		messages[i + 1] = attackerName
+		currentlyResistantToNames[#currentlyResistantToNames + 1] = attackerName
 	end
 	resistancesTable = {}
 
@@ -774,7 +808,7 @@ local function UpdateRules()
 	updatePanel = true
 end
 
-function RaptorEvent(raptorEventArgs)
+function widget:RaptorEvent(raptorEventArgs)
 	if
 		raptorEventArgs.type == 'firstWave' or
 			(raptorEventArgs.type == 'queen' and Spring.DiffTimers(Spring.GetTimer(), bossToastTimer) > 20)
@@ -849,7 +883,6 @@ end
 
 function widget:Initialize()
 	playerEcoAttractionsRaw = {}
-	Spring.SendCommands('disablewidget Raptor Stats Panel')
 	widget:ViewResize()
 
 	-- Initialize fonts with proper error checking
@@ -874,13 +907,11 @@ function widget:Initialize()
 		end
 	)
 
-	widgetHandler:RegisterGlobal('RaptorEvent', RaptorEvent)
 	UpdateRules()
-	viewSizeX, viewSizeY = gl.GetViewSizes()
-	local x = math.abs(math.floor(viewSizeX - 320))
-	local y = math.abs(math.floor(viewSizeY - 300)) - (Utilities.Gametype.IsScavengers() and 257 or 0)
 
-	updatePos(x, y)
+	-- Top right corner, below the top bar, and below the game's own panel against scavengers
+	local top = viewSizeY * 0.915 - (Utilities.Gametype.IsScavengers() and 257 * screenScale or 0)
+	updatePos(math.floor(viewSizeX * 0.98 - w * panelScale), math.floor(top - h * panelScale))
 
 	teamIDs = Spring.GetTeamList()
 	local tempTeamIDs = table.copy(teamIDs)
@@ -930,7 +961,6 @@ function widget:Shutdown()
 
 	gl.DeleteList(displayList)
 	gl.DeleteTexture(panelTexture)
-	widgetHandler:DeregisterGlobal('RaptorEvent')
 end
 
 local function sortRawDamageDescNameAsc(a, b)
@@ -1099,13 +1129,12 @@ end
 function widget:ViewResize()
 	vsx, vsy = Spring.GetViewGeometry()
 
-	x1 = math.floor(x1 - viewSizeX)
-	y1 = math.floor(y1 - viewSizeY)
+	-- Keeps the distance to the top right corner of the screen
+	x1 = x1 + vsx - viewSizeX
+	y1 = y1 + vsy - viewSizeY
 	viewSizeX, viewSizeY = vsx, vsy
 	screenScale = (0.75 + (viewSizeX * viewSizeY / 10000000))
-	panelScale = screenScale * panelScale
-	x1 = viewSizeX + x1 + ((x1 / 2) * (panelScale - 1))
-	y1 = viewSizeY + y1 + ((y1 / 2) * (panelScale - 1))
+	panelScale = screenScale * customScale
 
 	-- Reinitialize fonts on view resize
 	if WG['fonts'] then
@@ -1143,23 +1172,25 @@ function widget:KeyRelease(key)
 	end
 end
 
+local function setCustomScale(scale)
+	customScale = math.max(minCustomScale, math.min(maxCustomScale, scale))
+end
+
 -- on ctrl +mouse wheel up/down, change the scale of the panel (customScale)
 function widget:MouseWheel(up, value)
 	-- is mouse within panel
 	if isCtrlDown and isMouseWithinPanel() then
-		panelScale = panelScale + (up and 0.02 or -0.02)
-		vsx, vsy = Spring.GetViewGeometry()
-
-		-- Reinitialize fonts with proper error checking
-		if WG['fonts'] then
-			font = WG['fonts'].getFont(nil, nil, 0.4, 1.76)
-			font2 = WG['fonts'].getFont(fontfile2)
-			font3 = WG['fonts'].getFont(nil, nil, 0.3, 3)
-		end
-
-		viewSizeX, viewSizeY = vsx, vsy
-		updatePanel = true
+		setCustomScale(customScale + (up and 0.02 or -0.02))
+		widget:ViewResize()
 		return true
 	end
 	return false
+end
+
+function widget:GetConfigData()
+	return {customScale = customScale}
+end
+
+function widget:SetConfigData(data)
+	setCustomScale(data.customScale or customScale)
 end
