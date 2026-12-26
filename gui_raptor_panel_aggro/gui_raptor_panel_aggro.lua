@@ -1006,6 +1006,12 @@ local function UpdateBossInfo()
 	end
 	table.sort(bossInfo.resistances, sortRawDamageDescNameAsc)
 
+	-- The game scales boss health at spawn, so the UnitDef health is too low.
+	-- Endless mode clears the statuses between waves, which keeps the last known health.
+	for _, status in pairs(bossInfoRaw.statuses) do
+		totalBossHealth = status.maxHealth or totalBossHealth
+	end
+
 	for teamID, damage in pairs(bossInfoRaw.playerDamages) do
 		local name = PlayerName(teamID)
 		if font:GetTextWidth((name or '') .. 'XX') * panelFontSize > bossInfo.labelMaxLength then
